@@ -1,5 +1,7 @@
 /* ============================================================
    OAYS store data — edit prices, stock and content here.
+   Note: once you change price/MRP/stock in the admin panel (admin.html),
+   the admin value wins. Use Settings → "Reset prices & stock" to go back to these.
    ============================================================ */
 const STORE = {
   name: "OAYS – Om Ayurvedic and Yogic Sciences",

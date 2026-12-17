@@ -12,10 +12,7 @@
   const money = (n) => "₹" + Number(n).toLocaleString("en-IN");
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const fmtDate = (d) => new Date(d).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
-  const db = {
-    get: (k, d) => { try { return JSON.parse(localStorage.getItem("oays_" + k)) ?? d; } catch { return d; } },
-    set: (k, v) => localStorage.setItem("oays_" + k, JSON.stringify(v))
-  };
+  const { db, STAGES, orderStage } = OAYS; // shared with the admin panel (js/shared.js)
   const byId = (id) => PRODUCTS.find((p) => p.id === Number(id));
   const bySlug = (s) => PRODUCTS.find((p) => p.slug === s);
   const catName = (id) => (CATEGORIES.find((c) => c.id === id) || {}).name || "";
@@ -39,12 +36,14 @@
 
   function addToCart(id, qty = 1) {
     const p = byId(id);
+    if (p.stock <= 0) { toast(`Sorry, ${p.name} is out of stock`); return false; }
     const cart = getCart();
     const line = cart.find((l) => l.id === p.id);
     if (line) line.qty = Math.min(line.qty + qty, p.stock);
     else cart.push({ id: p.id, qty: Math.min(qty, p.stock) });
     setCart(cart);
     toast(`✔ ${p.name} added to cart`);
+    return true;
   }
   function toggleWish(id) {
     id = Number(id);
@@ -124,25 +123,10 @@
     return `
     <section class="hero">
       <div class="hero-slide active"><a href="#/product/colicose-powder"><img src="assets/img/colicose-banner.png" alt="Colicose Powder – A pure herbal solution for IBS, Colitis, Gastritis, Constipation" /></a></div>
-      <div class="hero-slide"><div class="container hero-text-slide">
-        <div>
-          <span class="pill">New Launch</span>
-          <h1>OLC Premium<br/>Om Liver Care Powder</h1>
-          <p>Herbal support for fatty liver and chronic liver conditions — with Punarnava, Bhumi Amla, Bhringraj &amp; more.</p>
-          <a href="#/product/olc-premium-liver-care-powder" class="btn btn-green">Shop Now →</a>
-        </div>
-        <img src="assets/img/olc-premium.jpg" alt="OLC Premium Liver Care Powder" />
-      </div></div>
-      <div class="hero-slide"><div class="container hero-text-slide">
-        <div>
-          <span class="pill">Proprietary Ayurvedic Medicine</span>
-          <h1>Stop Aging Powder</h1>
-          <p>Ayurvedic care for wrinkles, skin dullness and early aging — from within.</p>
-          <a href="#/product/stop-aging-powder" class="btn btn-green">Shop Now →</a>
-        </div>
-        <img src="assets/img/stop-aging.jpg" alt="Stop Aging Powder" />
-      </div></div>
-      <div class="hero-dots"><button class="active" aria-label="Slide 1"></button><button aria-label="Slide 2"></button><button aria-label="Slide 3"></button></div>
+      <div class="hero-slide"><a href="#/product/olc-premium-liver-care-powder"><img src="assets/img/olc-banner.jpg" alt="OLC Premium – Om Liver Care Powder, a herbal care for healthy liver" /></a></div>
+      <div class="hero-slide"><a href="#/shop"><img src="assets/img/okc-banner.jpg" alt="OKC – Om Kidney Care Powder, a herbal solution for kidney wellness" /></a></div>
+      <div class="hero-slide"><a href="#/shop"><img src="assets/img/piles-banner.jpg" alt="OAYS Piles Powder – herbal care for piles, pain &amp; itching" /></a></div>
+      <div class="hero-dots"><button class="active" aria-label="Slide 1"></button><button aria-label="Slide 2"></button><button aria-label="Slide 3"></button><button aria-label="Slide 4"></button></div>
     </section>
 
     <section class="section section-alt"><div class="container usp-strip">
@@ -537,11 +521,16 @@
     const codFee = co.pay === "cod" ? STORE.codFee : 0;
     const addr = getAddresses()[co.addr];
     const id = "OAYS" + Date.now().toString().slice(-8);
+    const now = new Date().toISOString();
+    const short = t.lines.find((l) => l.qty > l.p.stock);
+    if (short) { toast(short.p.stock ? `Only ${short.p.stock} left of ${short.p.name}` : `${short.p.name} is out of stock`); location.hash = "#/cart"; return; }
     const order = {
-      id, date: new Date().toISOString(), items: t.lines.map((l) => ({ id: l.id, name: l.p.name, price: l.p.price, qty: l.qty, img: l.p.images[0] })),
+      id, date: now, items: t.lines.map((l) => ({ id: l.id, name: l.p.name, price: l.p.price, qty: l.qty, img: l.p.images[0] })),
       subtotal: t.subtotal, discount: t.discount, coupon: t.discount ? coupon : "", shipping: shipFee, codFee, total: t.subtotal - t.discount + shipFee + codFee,
-      address: addr, ship: co.ship, pay: co.pay, phone: addr.phone, status: co.pay === "cod" ? "Confirmed" : "Paid"
+      address: addr, ship: co.ship, pay: co.pay, phone: addr.phone, status: co.pay === "cod" ? "Confirmed" : "Paid",
+      stage: 1, history: [{ label: "Order Placed", date: now }, { label: "Confirmed", date: now }]
     };
+    t.lines.forEach((l) => OAYS.adjustStock(l.id, -l.qty, "Order #" + id));
     db.set("orders", [order, ...getOrders()]);
     setCart([]);
     sessionStorage.removeItem("oays_coupon");
@@ -614,13 +603,6 @@
   };
 
   /* Track order */
-  const STAGES = ["Order Placed", "Confirmed", "Packed", "Shipped", "Out for Delivery", "Delivered"];
-  function orderStage(o) {
-    // Demo progression based on elapsed time; replace with courier API status.
-    const hrs = (Date.now() - new Date(o.date)) / 36e5;
-    const idx = hrs < 0.05 ? 1 : hrs < 12 ? 1 : hrs < 24 ? 2 : hrs < 72 ? 3 : hrs < 120 ? 4 : 5;
-    return { idx, label: STAGES[idx] };
-  }
   pages.track = (q) => {
     const id = (q.get("id") || "").trim().toUpperCase(), phone = (q.get("phone") || "").trim();
     let result = "";
@@ -629,7 +611,9 @@
       result = o ? `<div class="panel" style="margin-top:2rem">
           <div class="order-head"><h3>Order #${o.id}</h3><span class="status">${orderStage(o).label}</span></div>
           <p class="small">Placed on ${fmtDate(o.date)} • ${o.items.map((i) => `${esc(i.name)} × ${i.qty}`).join(", ")} • ${money(o.total)}</p>
-          <ul class="timeline">${STAGES.map((s, i) => `<li class="${i <= orderStage(o).idx ? "done" : ""}">${s}</li>`).join("")}</ul>
+          ${o.cancelled ? `<p class="form-error">This order was cancelled${o.cancelReason ? ` — ${esc(o.cancelReason)}` : ""}. Any amount paid will be refunded within 5–7 working days.</p>`
+            : `<ul class="timeline">${STAGES.map((s, i) => `<li class="${i <= orderStage(o).idx ? "done" : ""}">${s}</li>`).join("")}</ul>`}
+          ${o.awb ? `<p class="small">Courier: <b>${esc(o.courier || "—")}</b> • Tracking no.: <b>${esc(o.awb)}</b></p>` : ""}
           <p class="small">Need help? Call ${STORE.care}</p>
         </div>` : `<p class="form-error" style="margin-top:1rem">No order found with these details. Please check your Order ID and mobile number.</p>`;
     }
@@ -813,7 +797,7 @@
     const d = t.dataset;
     if (d.video) openVideo(d.video, d.short);
     else if (d.add) addToCart(d.add);
-    else if (d.buy) { addToCart(d.buy); location.hash = "#/checkout"; }
+    else if (d.buy) { if (addToCart(d.buy)) location.hash = "#/checkout"; }
     else if (d.wish) {
       const on = toggleWish(d.wish);
       t.classList.toggle("on", on); t.textContent = on ? "♥" : "♡";
@@ -822,8 +806,7 @@
     }
     else if (d.addQty || d.buyQty) {
       const qty = Math.max(1, parseInt($("#qtyIn").value) || 1);
-      addToCart(d.addQty || d.buyQty, qty);
-      if (d.buyQty) location.hash = "#/checkout";
+      if (addToCart(d.addQty || d.buyQty, qty) && d.buyQty) location.hash = "#/checkout";
     }
     else if (d.q) { const inp = $("#qtyIn"); inp.value = Math.max(1, Math.min(10, (parseInt(inp.value) || 1) + Number(d.q))); }
     else if (d.img) { $("#mainImg").src = d.img; $$(".thumbs button").forEach((b) => b.classList.toggle("active", b === t)); }

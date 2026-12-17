@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>OAYS Admin</title>
+  <link rel="icon" href="assets/img/oays-logo.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/admin.css" />
+</head>
+<body>
+  <!-- Login -->
+  <div class="login-screen" id="loginScreen" hidden>
+    <form class="login-card" id="adminLogin">
+      <img src="assets/img/oays-logo.png" alt="OAYS logo" />
+      <h1>OAYS Admin</h1>
+      <p class="muted">Sign in to manage orders and stock.</p>
+      <label for="adminPass">Password</label>
+      <input type="password" id="adminPass" class="input" autocomplete="current-password" required />
+      <p class="error" id="loginErr"></p>
+      <button class="btn btn-green btn-block">Sign in</button>
+      <a class="small" href="index.html">← Back to store</a>
+    </form>
+  </div>
+
+  <!-- Panel -->
+  <div class="shell" id="shell" hidden>
+    <aside class="sidebar">
+      <a class="brand" href="#/dashboard"><img src="assets/img/oays-logo.png" alt="" /><span><b>OAYS</b><small>Admin panel</small></span></a>
+      <nav id="sideNav">
+        <a href="#/dashboard" data-nav="dashboard">📊 <span>Dashboard</span></a>
+        <a href="#/orders" data-nav="orders">📦 <span>Orders</span><em class="count" id="navPending"></em></a>
+        <a href="#/stock" data-nav="stock">🏷️ <span>Stock</span><em class="count warn" id="navLow"></em></a>
+        <a href="#/customers" data-nav="customers">👥 <span>Customers</span></a>
+        <a href="#/messages" data-nav="messages">✉️ <span>Messages</span></a>
+        <a href="#/settings" data-nav="settings">⚙️ <span>Settings</span></a>
+      </nav>
+      <div class="side-foot">
+        <a href="index.html" target="_blank" rel="noopener">View store ↗</a>
+        <button class="link-btn" id="logoutBtn">Log out</button>
+      </div>
+    </aside>
+    <main class="main" id="view" tabindex="-1"></main>
+  </div>
+
+  <div class="tip" id="tip" role="tooltip" hidden></div>
+  <div class="toast" id="toast"></div>
+
+  <script src="js/data.js"></script>
+  <script src="js/shared.js"></script>
+  <script src="js/admin.js"></script>
+</body>
+</html>
