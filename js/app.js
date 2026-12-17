@@ -1,6 +1,7 @@
 /* ============================================================
    OAYS storefront — hash-routed single page app.
-   Data persists in localStorage (demo backend).
+   Orders, stock, prices, reviews and messages come from the /api (MongoDB).
+   Cart, wishlist, demo login and saved addresses stay in this browser.
    ============================================================ */
 (() => {
   "use strict";
@@ -12,7 +13,7 @@
   const money = (n) => "₹" + Number(n).toLocaleString("en-IN");
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const fmtDate = (d) => new Date(d).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
-  const { db, STAGES, orderStage } = OAYS; // shared with the admin panel (js/shared.js)
+  const { db, api, STAGES, orderStage, applyProductEdits } = OAYS; // shared with the admin panel (js/shared.js)
   const byId = (id) => PRODUCTS.find((p) => p.id === Number(id));
   const bySlug = (s) => PRODUCTS.find((p) => p.slug === s);
   const catName = (id) => (CATEGORIES.find((c) => c.id === id) || {}).name || "";
@@ -30,9 +31,25 @@
   const setCart = (c) => { db.set("cart", c); updateBadges(); };
   const getWish = () => db.get("wish", []);
   const getUser = () => db.get("user", null);
-  const getOrders = () => db.get("orders", []);
   const getAddresses = () => db.get("addresses", []);
-  const getReviews = () => db.get("reviews", {});
+  let REVIEWS = {}; // loaded from the server at startup
+  const getReviews = () => REVIEWS;
+
+  /* Orders live on the server. This device remembers which ones it placed (ID + mobile),
+     which is what the server asks for before showing an order. */
+  const getMyOrders = () => db.get("my_orders", []);
+  const orderCache = {};
+  const lookupOrders = (list) => api("orders", { body: { action: "lookup", orders: list } }).then((d) => d.orders);
+
+  /* Pages that need the server show a placeholder first, then fill it in. */
+  let routeSeq = 0;
+  function fillLater(elId, promise, render) {
+    const seq = routeSeq;
+    promise.then(render, (e) => `<p class="form-error" style="margin-top:1rem">${esc(e.message)}</p>`).then((html) => {
+      const el = document.getElementById(elId);
+      if (el && seq === routeSeq) el.innerHTML = html;
+    });
+  }
 
   function addToCart(id, qty = 1) {
     const p = byId(id);
@@ -514,43 +531,58 @@
     </form>`;
   }
 
-  function placeOrder() {
+  async function placeOrder(btn) {
     const coupon = sessionStorage.getItem("oays_coupon") || "";
     const t = cartTotals(coupon);
-    const shipFee = co.ship === "express" ? 99 : t.shipping;
-    const codFee = co.pay === "cod" ? STORE.codFee : 0;
     const addr = getAddresses()[co.addr];
-    const id = "OAYS" + Date.now().toString().slice(-8);
-    const now = new Date().toISOString();
+    if (!addr) { toast("Please choose a delivery address"); co.step = 1; route(); return; }
     const short = t.lines.find((l) => l.qty > l.p.stock);
     if (short) { toast(short.p.stock ? `Only ${short.p.stock} left of ${short.p.name}` : `${short.p.name} is out of stock`); location.hash = "#/cart"; return; }
-    const order = {
-      id, date: now, items: t.lines.map((l) => ({ id: l.id, name: l.p.name, price: l.p.price, qty: l.qty, img: l.p.images[0] })),
-      subtotal: t.subtotal, discount: t.discount, coupon: t.discount ? coupon : "", shipping: shipFee, codFee, total: t.subtotal - t.discount + shipFee + codFee,
-      address: addr, ship: co.ship, pay: co.pay, phone: addr.phone, status: co.pay === "cod" ? "Confirmed" : "Paid",
-      stage: 1, history: [{ label: "Order Placed", date: now }, { label: "Confirmed", date: now }]
-    };
-    t.lines.forEach((l) => OAYS.adjustStock(l.id, -l.qty, "Order #" + id));
-    db.set("orders", [order, ...getOrders()]);
-    setCart([]);
-    sessionStorage.removeItem("oays_coupon");
-    Object.assign(co, { step: 0, addr: null, ship: "standard", pay: "cod", guest: false });
-    location.hash = "#/order-success/" + id;
+    const label = btn.textContent;
+    btn.disabled = true; btn.textContent = "Placing your order…";
+    try {
+      // The server re-checks stock and works out the final prices itself.
+      const { order, products } = await api("orders", { body: {
+        items: t.lines.map((l) => ({ id: l.id, qty: l.qty })), coupon, ship: co.ship, pay: co.pay, address: addr, loggedIn: !!getUser()
+      } });
+      applyProductEdits(products);
+      orderCache[order.id] = order;
+      db.set("my_orders", [{ id: order.id, phone: order.phone }, ...getMyOrders()].slice(0, 100));
+      setCart([]);
+      sessionStorage.removeItem("oays_coupon");
+      Object.assign(co, { step: 0, addr: null, ship: "standard", pay: "cod", guest: false });
+      location.hash = "#/order-success/" + order.id;
+    } catch (e) {
+      if (e.data?.products) { applyProductEdits(e.data.products); toast(e.message); location.hash = "#/cart"; return; }
+      toast(e.message);
+      btn.disabled = false; btn.textContent = label;
+    }
   }
 
-  pages.orderSuccess = (id) => {
-    const o = getOrders().find((x) => x.id === id);
-    if (!o) return pages.notFound();
-    return pageHead("Order Confirmed", [["Checkout"], ["Confirmation"]]) + `
-    <section class="section"><div class="container">
-      <div class="steps">${STEPS.map((s) => `<div class="done">${s}</div>`).join("")}</div>
-      <div class="panel success-box">
+  function successBox(o) {
+    if (!o) return `<div class="panel empty"><p>We couldn't find this order.</p><a class="btn btn-green" href="#/track-order">Track an order</a></div>`;
+    return `<div class="panel success-box">
         <div class="big">🎉</div>
         <h2>Thank you, ${esc(o.address.name)}!</h2>
         <p>Your order <b>#${o.id}</b> has been placed successfully.</p>
         <p class="muted">Total: <b>${money(o.total)}</b> • Payment: ${o.pay === "cod" ? "Cash on Delivery" : o.pay.toUpperCase()}<br/>Delivering to ${esc(o.address.line1)}, ${esc(o.address.city)} – ${esc(o.address.pin)}</p>
+        <p class="small">Please note your order ID <b>${o.id}</b> — you'll need it with your mobile number to track the order.</p>
         <div class="buy-row" style="justify-content:center"><a class="btn btn-green" href="#/track-order?id=${o.id}&phone=${o.phone}">Track Order</a><a class="btn btn-outline" href="#/shop">Continue Shopping</a></div>
-      </div>
+      </div>`;
+  }
+  pages.orderSuccess = (id) => {
+    let box;
+    if (orderCache[id]) box = successBox(orderCache[id]);
+    else {
+      const mine = getMyOrders().find((x) => x.id === id);
+      if (!mine) return pages.notFound();
+      box = `<div id="successBox" class="panel"><p class="muted">Loading your order…</p></div>`;
+      fillLater("successBox", lookupOrders([mine]).then((l) => l[0]), successBox);
+    }
+    return pageHead("Order Confirmed", [["Checkout"], ["Confirmation"]]) + `
+    <section class="section"><div class="container">
+      <div class="steps">${STEPS.map((s) => `<div class="done">${s}</div>`).join("")}</div>
+      ${box}
     </div></section>`;
   };
 
@@ -571,12 +603,14 @@
         <div class="full buy-row"><button class="btn btn-green">Save Profile</button><button type="button" class="btn btn-outline" data-logout>Logout</button></div>
       </form>`;
     if (tab === "orders") {
-      const orders = getOrders();
-      body = `<h2>My Orders</h2>` + (orders.length ? orders.map((o) => `<div class="order">
+      const mine = getMyOrders();
+      const none = `<div class="empty"><div class="big">📦</div><p>No orders from this device yet.</p><a href="#/shop" class="btn btn-green">Start Shopping</a><p class="small" style="margin-top:1rem">Ordered on another phone? Use <a class="green" href="#/track-order">Track Order</a> with your order ID and mobile number.</p></div>`;
+      body = `<h2>My Orders</h2>` + (mine.length ? `<div id="myOrders"><p class="muted">Loading your orders…</p></div>` : none);
+      if (mine.length) fillLater("myOrders", lookupOrders(mine), (orders) => orders.length ? orders.map((o) => `<div class="order">
         <div class="order-head"><div><b>#${o.id}</b> <span class="small">• ${fmtDate(o.date)}</span></div><span class="status">${orderStage(o).label}</span></div>
         <p class="small">${o.items.map((i) => `${esc(i.name)} × ${i.qty}`).join(", ")}</p>
         <div class="order-head"><b>${money(o.total)}</b><a class="green" href="#/track-order?id=${o.id}&phone=${o.phone}">Track →</a></div>
-      </div>`).join("") : `<div class="empty"><div class="big">📦</div><p>No orders yet.</p><a href="#/shop" class="btn btn-green">Start Shopping</a></div>`);
+      </div>`).join("") : none);
     }
     if (tab === "wishlist") {
       const list = getWish().map(byId).filter(Boolean);
@@ -589,8 +623,7 @@
         <h3 style="margin-top:1.5rem">Add new address</h3>${addressForm()}`;
     }
     if (tab === "reviews") {
-      const all = getReviews();
-      const mine = Object.entries(all).flatMap(([pid, rs]) => rs.filter((r) => r.phone === u.phone).map((r) => ({ ...r, p: byId(pid) })));
+      const mine = db.get("my_reviews", []).filter((r) => r.phone === u.phone).map((r) => ({ ...r, p: byId(r.pid) })).filter((r) => r.p);
       body = `<h2>My Reviews</h2>` + (mine.length ? mine.map((r) => `<div class="review"><a class="green" href="#/product/${r.p.slug}"><b>${esc(r.p.name)}</b></a><div class="stars">${starStr(r.rating)}</div><p>${esc(r.text)}</p><small class="muted">${fmtDate(r.date)}</small></div>`).join("") : `<p class="muted">You haven't reviewed any products yet.</p>`);
     }
     return pageHead("My Account", [["My Account", "#/account"], [ACC_TABS.find((x) => x[0] === tab)?.[1].slice(2) || ""]]) + `
@@ -603,25 +636,29 @@
   };
 
   /* Track order */
-  pages.track = (q) => {
-    const id = (q.get("id") || "").trim().toUpperCase(), phone = (q.get("phone") || "").trim();
-    let result = "";
-    if (id) {
-      const o = getOrders().find((x) => x.id === id && (!phone || x.phone === phone));
-      result = o ? `<div class="panel" style="margin-top:2rem">
+  function trackPanel(o) {
+    if (!o) return `<p class="form-error" style="margin-top:1rem">No order found with these details. Please check your Order ID and mobile number.</p>`;
+    return `<div class="panel" style="margin-top:2rem">
           <div class="order-head"><h3>Order #${o.id}</h3><span class="status">${orderStage(o).label}</span></div>
           <p class="small">Placed on ${fmtDate(o.date)} • ${o.items.map((i) => `${esc(i.name)} × ${i.qty}`).join(", ")} • ${money(o.total)}</p>
           ${o.cancelled ? `<p class="form-error">This order was cancelled${o.cancelReason ? ` — ${esc(o.cancelReason)}` : ""}. Any amount paid will be refunded within 5–7 working days.</p>`
             : `<ul class="timeline">${STAGES.map((s, i) => `<li class="${i <= orderStage(o).idx ? "done" : ""}">${s}</li>`).join("")}</ul>`}
           ${o.awb ? `<p class="small">Courier: <b>${esc(o.courier || "—")}</b> • Tracking no.: <b>${esc(o.awb)}</b></p>` : ""}
           <p class="small">Need help? Call ${STORE.care}</p>
-        </div>` : `<p class="form-error" style="margin-top:1rem">No order found with these details. Please check your Order ID and mobile number.</p>`;
-    }
+        </div>`;
+  }
+  pages.track = (q) => {
+    const id = (q.get("id") || "").trim().toUpperCase(), phone = (q.get("phone") || "").trim();
+    let result = "";
+    if (id && /^[6-9]\d{9}$/.test(phone)) {
+      result = `<div id="trackResult"><p class="muted" style="margin-top:1.5rem">Looking up your order…</p></div>`;
+      fillLater("trackResult", lookupOrders([{ id, phone }]).then((l) => l[0]), trackPanel);
+    } else if (id) result = `<p class="form-error" style="margin-top:1rem">Please enter the 10-digit mobile number used for this order.</p>`;
     return pageHead("Track Your Order", [["Track Order"]]) + `
     <section class="section"><div class="container" style="max-width:700px">
       <form class="panel form-grid" id="trackForm">
         <div class="field"><label>Order ID</label><input class="input" name="id" placeholder="e.g. OAYS12345678" required value="${esc(id)}" /></div>
-        <div class="field"><label>Mobile Number</label><input class="input" name="phone" placeholder="10-digit mobile" maxlength="10" value="${esc(phone)}" /></div>
+        <div class="field"><label>Mobile Number</label><input class="input" name="phone" placeholder="10-digit mobile" required pattern="[6-9][0-9]{9}" maxlength="10" inputmode="numeric" value="${esc(phone)}" /></div>
         <div class="full"><button class="btn btn-green">Track Order</button></div>
       </form>
       ${result}
@@ -728,7 +765,8 @@
 
   /* ---------- Router ---------- */
   let heroTimer;
-  function route() {
+  function route(opts) {
+    routeSeq++;
     const raw = location.hash.slice(1) || "/";
     const [path, qs] = raw.split("?");
     const q = new URLSearchParams(qs || "");
@@ -758,7 +796,7 @@
     app.innerHTML = html;
     $$(".nav-inner > a, .dropdown > a").forEach((l) => l.classList.toggle("active", l.getAttribute("href") === "#/" + (a || "")));
     $("#mainNav").classList.remove("open");
-    window.scrollTo({ top: 0, behavior: "instant" });
+    if (!opts?.keepScroll) window.scrollTo({ top: 0, behavior: "instant" });
     if (!a) startHero();
     if (a === "product") initProduct();
   }
@@ -776,17 +814,25 @@
     const paint = () => $$("#starInput span").forEach((s) => s.classList.toggle("on", Number(s.dataset.star) <= stars));
     paint();
     $("#starInput")?.addEventListener("click", (e) => { if (e.target.dataset.star) { stars = Number(e.target.dataset.star); paint(); } });
-    $("#reviewForm")?.addEventListener("submit", (e) => {
+    $("#reviewForm")?.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const f = e.target, pid = f.dataset.pid;
+      const f = e.target, pid = Number(f.dataset.pid);
       const text = f.text.value.trim(), name = f.name.value.trim();
       if (text.length < 10) { $("#reviewErr").textContent = "Please write at least 10 characters."; return; }
-      const all = getReviews();
-      all[pid] = [{ name, text, rating: stars, date: new Date().toISOString(), phone: getUser()?.phone || "" }, ...(all[pid] || [])];
-      db.set("reviews", all);
-      toast("Thank you for your review!");
-      route();
-      setTimeout(() => $('[data-tab="reviews"]')?.click(), 0);
+      const btn = f.querySelector("button");
+      btn.disabled = true;
+      const phone = getUser()?.phone || "";
+      try {
+        const { review } = await api("reviews", { body: { pid, name, text, rating: stars, phone } });
+        REVIEWS[pid] = [review, ...(REVIEWS[pid] || [])];
+        db.set("my_reviews", [{ ...review, pid, phone }, ...db.get("my_reviews", [])].slice(0, 100));
+        toast("Thank you for your review!");
+        route({ keepScroll: true });
+        setTimeout(() => $('[data-tab="reviews"]')?.click(), 0);
+      } catch (err) {
+        $("#reviewErr").textContent = err.message;
+        btn.disabled = false;
+      }
     });
   }
 
@@ -841,7 +887,7 @@
         // TODO: integrate Razorpay / PayU / Cashfree here. Demo simulates a successful payment.
         if (!confirm("Demo mode: simulate a successful online payment?")) return;
       }
-      placeOrder();
+      placeOrder(t);
     }
     else if (d.logout !== undefined) { db.set("user", null); updateBadges(); toast("Logged out"); location.hash = "#/"; }
     else if (d.delAddr) { const a = getAddresses(); a.splice(Number(d.delAddr), 1); db.set("addresses", a); route(); }
@@ -888,10 +934,12 @@
     }
     if (f.id === "contactForm") {
       e.preventDefault();
-      // TODO: connect to a backend / email service (e.g. Formspree, EmailJS, or your API)
-      const msgs = db.get("enquiries", []);
-      db.set("enquiries", [{ ...Object.fromEntries(new FormData(f)), date: new Date().toISOString() }, ...msgs]);
-      f.reset(); toast("Thank you! We'll get back to you shortly.");
+      const btn = f.querySelector("button");
+      btn.disabled = true;
+      api("enquiries", { body: Object.fromEntries(new FormData(f)) })
+        .then(() => { f.reset(); toast("Thank you! We'll get back to you shortly."); })
+        .catch((err) => toast(err.message))
+        .finally(() => (btn.disabled = false));
     }
   });
 
@@ -948,5 +996,9 @@
   window.addEventListener("hashchange", route);
   updateBadges();
   route();
+  // Live stock, prices and reviews from the server; redraw the page once they arrive.
+  api("store")
+    .then((d) => { applyProductEdits(d.products); REVIEWS = d.reviews || {}; route({ keepScroll: true }); })
+    .catch(() => toast("Couldn't load live stock and prices. Please refresh in a moment."));
   if (!getUser() && !sessionStorage.getItem("oays_popup_seen")) setTimeout(() => { if (!getUser() && !modal.classList.contains("open")) openLogin(); }, 6000);
 })();

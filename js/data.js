@@ -1,7 +1,8 @@
 /* ============================================================
    OAYS store data — edit prices, stock and content here.
-   Note: once you change price/MRP/stock in the admin panel (admin.html),
-   the admin value wins. Use Settings → "Reset prices & stock" to go back to these.
+   Note: stock, price and MRP here are only the starting values. Once the site
+   runs, the live values are in MongoDB and are changed from the admin panel
+   (admin.html). Use Settings → "Reset prices & stock" to go back to these.
    ============================================================ */
 const STORE = {
   name: "OAYS – Om Ayurvedic and Yogic Sciences",
@@ -261,3 +262,6 @@ const VIDEOS = [
   { id: "wDPTVHDL2kA", type: "doctor", short: false, products: [], title: "बवासीर ने जीना मुश्किल कर दिया? जानिए इसके कारण, लक्षण और समाधान" },
   { id: "8VYJwD5qc2g", type: "doctor", short: false, products: [], title: "Diabetes patients ke liye life-changing tips | Must Watch" }
 ];
+
+/* The server (/api) reads prices, stock defaults and coupons from this same file. */
+if (typeof module === "object" && module.exports) module.exports = { STORE, CATEGORIES, BRANDS, PRODUCTS };

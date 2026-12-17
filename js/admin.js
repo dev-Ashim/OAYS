@@ -1,14 +1,42 @@
 /* ============================================================
    OAYS admin panel — dashboard, orders, stock, customers, messages.
-   Reads the same localStorage the storefront writes (see js/shared.js).
-
-   SECURITY NOTE: this login runs in the browser only, so it keeps casual
-   visitors out but is NOT real security. Before going live, put orders and
-   the admin login on a server (e.g. Firebase, Supabase or a small Node/PHP API).
+   Data comes from MongoDB through /api/admin. The password is checked on the
+   server; every change is sent to the server, which replies with fresh data.
    ============================================================ */
 (() => {
   "use strict";
-  const { db, STAGES, orderStage, getOrders, saveOrders, adjustStock, saveProductEdit, applyProductEdits } = OAYS;
+  const { api, adminToken, STAGES, orderStage, applyProductEdits } = OAYS;
+
+  /* ---------- Data from the server ---------- */
+  const state = { orders: [], stockLog: [], stockLogTotal: 0, enquiries: [], settings: {}, loaded: false };
+  const getOrders = () => state.orders;
+  function setData(d) {
+    Object.assign(state, { orders: d.orders, stockLog: d.stockLog, stockLogTotal: d.stockLogTotal, enquiries: d.enquiries, settings: d.settings, loaded: true });
+    applyProductEdits(d.products);
+  }
+  async function call(name, opts) {
+    try { return await api(name, { ...opts, admin: true }); }
+    catch (e) {
+      if (e.status === 401) { adminToken.set(null); showApp(e.message); }
+      throw e;
+    }
+  }
+  const load = () => call("admin?action=data").then(setData);
+  /* Send one change; the server answers with the fresh data. */
+  async function act(action, payload = {}, okMsg, btn) {
+    if (btn) btn.disabled = true;
+    try {
+      setData(await call("admin", { body: { action, ...payload } }));
+      if (okMsg) toast(okMsg);
+      render();
+      return true;
+    } catch (e) {
+      if (e.status !== 401) toast(e.message);
+      return false;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
 
   /* ---------- Helpers ---------- */
   const $ = (s, el = document) => el.querySelector(s);
@@ -23,9 +51,7 @@
   const byId = (id) => PRODUCTS.find((p) => p.id === Number(id));
   const PAY = { cod: "Cash on Delivery", upi: "UPI", card: "Card / Net Banking" };
 
-  const DEFAULT_PASS = "oays@2026"; // change it in Settings after first login
-  const settings = () => ({ lowStock: 10, ...db.get("admin_settings", {}) });
-  const saveSettings = (patch) => db.set("admin_settings", { ...settings(), ...patch });
+  const settings = () => ({ lowStock: 10, ...state.settings });
 
   function toast(msg) {
     const t = $("#toast");
@@ -160,7 +186,7 @@
       <div class="seg" role="group" aria-label="Date range">${[["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["all", "All time"]]
         .map(([k, l]) => `<a href="#/dashboard?range=${k}" class="${k === range ? "on" : ""}">${l}</a>`).join("")}</div>
     </div>
-    ${all.length ? "" : `<div class="note" style="margin-bottom:1rem">No orders yet. Orders placed on the store in this browser will show up here. Want to see how it looks? <a class="green" href="#/settings"><b>Load sample orders in Settings →</b></a></div>`}
+    ${all.length ? "" : `<div class="note" style="margin-bottom:1rem">No orders yet. Orders placed on the store will show up here. Want to see how it looks? <a class="green" href="#/settings"><b>Load sample orders in Settings →</b></a></div>`}
     <div class="kpis">
       <div class="kpi"><small>Revenue</small><b>${money(revenue)}</b><span>${rangeLabel} · excl. cancelled</span></div>
       <div class="kpi"><small>Orders</small><b>${live.length}</b><span>${today.length} today${cancelled ? ` · ${cancelled} cancelled` : ""}</span></div>
@@ -327,30 +353,13 @@
     </div>`;
   };
 
-  function updateOrder(id, fn) {
-    const list = getOrders();
-    const o = list.find((x) => x.id === id);
-    if (!o) return;
-    if (!Number.isInteger(o.stage) && !o.cancelled) o.stage = orderStage(o).idx; // freeze legacy time-based stage
-    o.history = o.history || [{ label: "Order Placed", date: o.date }];
-    fn(o);
-    saveOrders(list);
-    render();
-  }
-  function setStage(o, stage, note) {
-    if (stage === o.stage && !note) return;
-    o.stage = stage;
-    if (stage === 5 && o.pay === "cod") o.codCollected = true;
-    o.history.push({ label: STAGES[stage], date: new Date().toISOString(), note });
-  }
-
   /* Stock */
   pages.stock = () => {
     const live = getOrders().filter(isLive);
     const sold = (p) => live.reduce((s, o) => s + o.items.filter((i) => i.id === p.id).reduce((a, i) => a + i.qty, 0), 0);
     const since30 = Date.now() - 30 * DAY;
     const sold30 = (p) => live.filter((o) => +new Date(o.date) >= since30).reduce((s, o) => s + o.items.filter((i) => i.id === p.id).reduce((a, i) => a + i.qty, 0), 0);
-    const log = db.get("stock_log", []);
+    const log = state.stockLog;
     return `
     <div class="page-top"><h1>Stock &amp; products</h1><span class="spacer"></span>
       <span class="small">Low-stock alert at ≤ ${settings().lowStock} units · <a class="green" href="#/settings">change</a></span></div>
@@ -376,10 +385,10 @@
       <p class="small">* Days left = current stock ÷ average daily sales over the last 30 days. Stock goes down automatically when a customer orders and comes back when you cancel an order. Use a minus number (e.g. −5) to remove stock.</p>
     </div>
     <div class="card">
-      <div class="card-head"><h2>Stock movements</h2><span class="small">latest ${Math.min(log.length, 100)} of ${log.length}</span></div>
+      <div class="card-head"><h2>Stock movements</h2><span class="small">latest ${log.length} of ${state.stockLogTotal}</span></div>
       ${log.length ? `<div class="table-wrap"><table>
         <thead><tr><th>When</th><th>Product</th><th class="num">Change</th><th class="num">Stock after</th><th>Reason</th></tr></thead>
-        <tbody>${log.slice(0, 100).map((l) => `<tr><td>${fmtDT(l.date)}</td><td>${esc(l.name)}</td>
+        <tbody>${log.map((l) => `<tr><td>${fmtDT(l.date)}</td><td>${esc(l.name)}</td>
           <td class="num ${l.change < 0 ? "red" : "green"}"><b>${l.change > 0 ? "+" : ""}${l.change}</b></td><td class="num">${l.after}</td><td>${esc(l.reason)}</td></tr>`).join("")}</tbody></table></div>`
         : `<div class="empty">No stock movements yet.</div>`}
     </div>`;
@@ -415,15 +424,15 @@
 
   /* Messages from the Contact Us form */
   pages.messages = () => {
-    const msgs = db.get("enquiries", []);
+    const msgs = state.enquiries;
     return `<div class="page-top"><h1>Messages</h1><span class="small">from the Contact Us form</span></div>
     <div class="card">${msgs.length ? `<div class="table-wrap"><table>
       <thead><tr><th>When</th><th>From</th><th>Subject</th><th>Message</th><th></th></tr></thead>
-      <tbody>${msgs.map((m, i) => `<tr>
+      <tbody>${msgs.map((m) => `<tr>
         <td>${fmtDT(m.date)}</td>
         <td><b>${esc(m.name)}</b><br/><a class="small green" href="tel:+91${esc(m.phone)}">${esc(m.phone)}</a>${m.email ? `<br/><span class="small">${esc(m.email)}</span>` : ""}</td>
         <td>${esc(m.subject)}</td><td style="max-width:420px">${esc(m.msg)}</td>
-        <td><button class="link-btn" data-del-msg="${i}">Delete</button></td></tr>`).join("")}</tbody></table></div>`
+        <td><button class="link-btn" data-del-msg="${m.id}">Delete</button></td></tr>`).join("")}</tbody></table></div>`
       : `<div class="empty"><div class="big">✉️</div>No messages yet.</div>`}</div>`;
   };
 
@@ -439,9 +448,10 @@
       <div class="card">
         <h2>Admin password</h2>
         <form id="setPass">
-          <div class="field"><label>New password (min. 6 characters)</label><input class="input" type="password" name="pass" minlength="6" required autocomplete="new-password" /></div>
+          <div class="field"><label>New password (min. 8 characters)</label><input class="input" type="password" name="pass" minlength="8" required autocomplete="new-password" /></div>
           <button class="btn btn-green">Change password</button>
         </form>
+        <p class="small">You'll stay signed in here; other devices are signed out.</p>
       </div>
       <div class="card">
         <h2>Sample data</h2>
@@ -450,13 +460,13 @@
       </div>
       <div class="card">
         <h2>Backup</h2>
-        <p class="muted">All data is stored in this browser. Download a backup regularly, and restore it on another computer if needed.</p>
+        <p class="muted">Data is stored in your MongoDB database. A downloaded backup is an extra copy you keep; restoring one <b>replaces</b> the current orders, stock and messages.</p>
         <div class="row"><button class="btn btn-outline" data-backup>⬇ Download backup</button>
           <label class="btn btn-outline" style="margin:0;color:var(--text);font-size:inherit">⬆ Restore backup<input type="file" accept="application/json" id="restoreFile" hidden /></label>
           <button class="btn btn-danger" data-reset-products>Reset prices &amp; stock to data.js</button></div>
       </div>
     </div>
-    <div class="note mt"><b>Before going live:</b> this panel reads orders saved in <i>this browser</i>. Orders placed by customers on their own phones won't appear here until orders are saved to a server/database. The login is also browser-only and not secure on its own.</div>`;
+    <div class="note mt"><b>Still demo-only on the store:</b> online payment (UPI / card) is simulated and the customer OTP login always accepts 1234. Connect a payment gateway (e.g. Razorpay) and an SMS OTP service before taking real online payments.</div>`;
   };
 
   /* ---------- Sample orders ---------- */
@@ -512,7 +522,6 @@
     const csv = rows.map((r) => r.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
     download(`oays-orders-${new Date().toISOString().slice(0, 10)}.csv`, "﻿" + csv, "text/csv");
   }
-  const BACKUP_KEYS = ["orders", "product_edits", "stock_log", "enquiries", "reviews", "admin_settings"];
 
   /* ---------- Router ---------- */
   function render() {
@@ -520,7 +529,7 @@
     const [path, qs] = raw.split("?");
     const q = new URLSearchParams(qs || "");
     const [a, b] = path.split("/").filter(Boolean);
-    applyProductEdits();
+    if (!state.loaded) { view.innerHTML = `<div class="card empty">Loading…</div>`; return; }
     const page = a === "order" ? pages.order(b) : (pages[a] || pages.dashboard)(q);
     view.innerHTML = page;
     $$("#sideNav a").forEach((l) => l.classList.toggle("active", l.dataset.nav === (a === "order" ? "orders" : pages[a] ? a : "dashboard")));
@@ -534,56 +543,50 @@
     if (!t || !view.contains(t)) return;
     const d = t.dataset;
     if (d.href) location.hash = d.href;
-    else if (d.advance) updateOrder(d.advance, (o) => setStage(o, o.stage + 1));
-    else if (d.collect) updateOrder(d.collect, (o) => { o.codCollected = true; o.history.push({ label: "COD cash received", date: new Date().toISOString() }); });
+    else if (d.advance) act("order-advance", { id: d.advance }, "Order updated", t);
+    else if (d.collect) act("order-collect", { id: d.collect }, "COD cash marked as received", t);
     else if (d.cancel) {
       const reason = prompt("Reason for cancelling this order? (The customer sees this on Track Order.)", "Customer requested");
       if (reason === null) return;
-      updateOrder(d.cancel, (o) => {
-        o.cancelled = true; o.cancelReason = reason; o.cancelledAt = new Date().toISOString();
-        o.history.push({ label: "Cancelled", date: o.cancelledAt, note: reason });
-        if (!o.demo) o.items.forEach((i) => adjustStock(i.id, i.qty, "Cancelled #" + o.id));
-      });
-      toast("Order cancelled" + (getOrders().find((o) => o.id === d.cancel)?.demo ? "" : " · items returned to stock"));
+      const demo = getOrders().find((o) => o.id === d.cancel)?.demo;
+      act("order-cancel", { id: d.cancel, reason }, "Order cancelled" + (demo ? "" : " · items returned to stock"), t);
     }
-    else if (d.refund) updateOrder(d.refund, (o) => { o.refunded = true; o.history.push({ label: "Refunded", date: new Date().toISOString() }); });
+    else if (d.refund) act("order-refund", { id: d.refund }, "Marked as refunded", t);
     else if (d.stockApply) {
       const row = t.closest("tr");
       const delta = parseInt($('[name="delta"]', row).value, 10);
       if (!delta) { toast("Enter a quantity, e.g. 50 or -5"); return; }
-      adjustStock(d.stockApply, delta, $('[name="reason"]', row).value);
-      toast(`Stock updated: ${delta > 0 ? "+" : ""}${delta}`);
-      render();
+      act("stock-adjust", { id: Number(d.stockApply), delta, reason: $('[name="reason"]', row).value }, `Stock updated: ${delta > 0 ? "+" : ""}${delta}`, t);
     }
     else if (d.priceSave) {
       const row = t.closest("tr");
       const price = Number($('[name="price"]', row).value), mrp = Number($('[name="mrp"]', row).value);
       if (!(price > 0) || !(mrp > 0)) { toast("Enter a valid price and MRP"); return; }
       if (mrp < price) { toast("MRP can't be lower than the price"); return; }
-      saveProductEdit(d.priceSave, { price, mrp });
-      toast("Price saved — live on the store");
-      render();
+      act("price-save", { id: Number(d.priceSave), price, mrp }, "Price saved — live on the store", t);
     }
     else if (d.exportOrders !== undefined) exportOrdersCSV();
     else if (d.demoLoad !== undefined) {
-      saveOrders([...getOrders().filter((o) => !o.demo), ...makeSampleOrders()]);
-      toast("Sample orders loaded"); location.hash = "#/dashboard";
+      act("demo-load", { orders: makeSampleOrders() }, "Sample orders loaded", t).then((ok) => { if (ok) location.hash = "#/dashboard"; });
     }
     else if (d.demoClear !== undefined) {
       if (!confirm("Remove all sample orders? Real orders are kept.")) return;
-      saveOrders(getOrders().filter((o) => !o.demo)); toast("Sample orders removed"); render();
+      act("demo-clear", {}, "Sample orders removed", t);
     }
     else if (d.backup !== undefined) {
-      const data = Object.fromEntries(BACKUP_KEYS.map((k) => [k, db.get(k, null)]));
-      download(`oays-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ app: "oays", date: new Date().toISOString(), data }, null, 2), "application/json");
+      t.disabled = true;
+      call("admin?action=backup")
+        .then((b) => download(`oays-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(b, null, 2), "application/json"))
+        .catch((err) => { if (err.status !== 401) toast(err.message); })
+        .finally(() => (t.disabled = false));
     }
     else if (d.resetProducts !== undefined) {
       if (!confirm("Reset every product's price, MRP and stock to the values in js/data.js?")) return;
-      db.set("product_edits", {}); applyProductEdits(); toast("Products reset"); render();
+      act("products-reset", {}, "Products reset", t);
     }
     else if (d.delMsg !== undefined) {
       if (!confirm("Delete this message?")) return;
-      const m = db.get("enquiries", []); m.splice(Number(d.delMsg), 1); db.set("enquiries", m); render();
+      act("message-delete", { id: d.delMsg }, "Message deleted", t);
     }
   });
 
@@ -599,16 +602,17 @@
       location.hash = `#/${f.id === "orderSearch" ? "orders" : "customers"}?${q}`;
     }
     else if (f.id === "orderUpdate") {
-      updateOrder(f.dataset.id, (o) => {
-        const note = fd.get("note").trim();
-        o.courier = fd.get("courier").trim();
-        o.awb = fd.get("awb").trim();
-        setStage(o, Number(fd.get("stage")), note);
-      });
-      toast("Order updated");
+      act("order-update", { id: f.dataset.id, stage: Number(fd.get("stage")), note: fd.get("note").trim(), courier: fd.get("courier").trim(), awb: fd.get("awb").trim() }, "Order updated", f.querySelector("button"));
     }
-    else if (f.id === "setStock") { saveSettings({ lowStock: Math.max(0, parseInt(fd.get("lowStock"), 10) || 0) }); toast("Saved"); render(); }
-    else if (f.id === "setPass") { db.set("admin_pass", fd.get("pass")); f.reset(); toast("Password changed"); }
+    else if (f.id === "setStock") act("settings-save", { lowStock: Math.max(0, parseInt(fd.get("lowStock"), 10) || 0) }, "Saved", f.querySelector("button"));
+    else if (f.id === "setPass") {
+      const btn = f.querySelector("button");
+      btn.disabled = true;
+      call("admin", { body: { action: "password", pass: fd.get("pass") } })
+        .then((r) => { adminToken.set(r.token); f.reset(); toast("Password changed"); })
+        .catch((err) => { if (err.status !== 401) toast(err.message); })
+        .finally(() => (btn.disabled = false));
+    }
   });
 
   document.addEventListener("change", (e) => {
@@ -616,10 +620,10 @@
     e.target.files[0].text().then((txt) => {
       const b = JSON.parse(txt);
       if (b.app !== "oays" || !b.data) throw new Error();
-      if (!confirm(`Restore backup from ${fmtDT(b.date)}? This replaces the current orders, stock and messages.`)) return;
-      Object.entries(b.data).forEach(([k, v]) => { if (BACKUP_KEYS.includes(k) && v !== null) db.set(k, v); });
-      toast("Backup restored"); render();
-    }).catch(() => toast("That file isn't an OAYS backup"));
+      if (!confirm(`Restore backup from ${fmtDT(b.date)}? This REPLACES the current orders, stock and messages in the database.`)) return;
+      return act("restore", { data: b.data }, "Backup restored");
+    }).catch(() => toast("That file isn't an OAYS backup"))
+      .finally(() => (e.target.value = ""));
   });
 
   /* Tooltip for chart marks */
@@ -636,30 +640,47 @@
     tip.style.left = x + "px"; tip.style.top = y + "px";
   });
 
-  /* New orders placed in another tab (the store) show up live */
-  window.addEventListener("storage", (e) => {
-    if (!e.key?.startsWith("oays_") || $("#shell").hidden) return;
+  /* Check for new orders every minute while the panel is open */
+  setInterval(() => {
+    if (!adminToken.get() || document.hidden) return;
     const typing = document.activeElement && view.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
-    if (e.key === "oays_orders") toast("📦 Orders updated");
-    if (!typing) render(); else updateNavCounts();
-  });
+    const before = state.orders.length;
+    load().then(() => {
+      if (state.orders.length > before) toast("📦 New order received");
+      if (!typing) render(); else updateNavCounts();
+    }).catch(() => {});
+  }, 60000);
 
   /* ---------- Auth ---------- */
-  const authed = () => sessionStorage.getItem("oays_admin") === "1";
-  function showApp() {
+  const authed = () => !!adminToken.get();
+  function showApp(msg) {
     $("#loginScreen").hidden = authed();
     $("#shell").hidden = !authed();
-    if (authed()) render(); else $("#adminPass").focus();
+    if (authed()) {
+      render();
+      load().then(render).catch((e) => { if (e.status !== 401) view.innerHTML = `<div class="card empty"><div class="big">⚠️</div>${esc(e.message)}<br/><button class="btn btn-outline mt" onclick="location.reload()">Try again</button></div>`; });
+    } else {
+      state.loaded = false;
+      $("#loginErr").textContent = msg || "";
+      $("#adminPass").focus();
+    }
   }
-  $("#adminLogin").addEventListener("submit", (e) => {
+  $("#adminLogin").addEventListener("submit", async (e) => {
     e.preventDefault();
-    if ($("#adminPass").value === db.get("admin_pass", DEFAULT_PASS)) {
-      sessionStorage.setItem("oays_admin", "1");
-      $("#adminPass").value = ""; $("#loginErr").textContent = "";
+    const btn = e.target.querySelector("button");
+    btn.disabled = true; $("#loginErr").textContent = "";
+    try {
+      const { token } = await api("admin", { body: { action: "login", password: $("#adminPass").value } });
+      adminToken.set(token);
+      $("#adminPass").value = "";
       showApp();
-    } else $("#loginErr").textContent = "Wrong password.";
+    } catch (err) {
+      $("#loginErr").textContent = err.message;
+    } finally {
+      btn.disabled = false;
+    }
   });
-  $("#logoutBtn").addEventListener("click", () => { sessionStorage.removeItem("oays_admin"); showApp(); });
+  $("#logoutBtn").addEventListener("click", () => { adminToken.set(null); showApp(); });
   window.addEventListener("hashchange", () => { if (authed()) render(); });
   showApp();
 })();

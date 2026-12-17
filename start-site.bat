@@ -1,7 +1,14 @@
 @echo off
-REM Starts a local web server so YouTube videos can play (they don't play from file://).
+REM Starts the store + admin panel locally, with the MongoDB API (needs Node.js and a .env file).
 cd /d "%~dp0"
-echo Opening http://localhost:8080 ...
-echo Admin panel: http://localhost:8080/admin.html
+if not exist node_modules (
+  echo Installing packages...
+  call npm install
+)
+if not exist .env (
+  echo.
+  echo No .env file yet: copy .env.example to .env and fill in MONGODB_URI, ADMIN_PASSWORD and ADMIN_SECRET.
+  echo.
+)
 start "" http://localhost:8080
-python -m http.server 8080
+node server.js

@@ -1,0 +1,11 @@
+{
+  "name": "oays-store",
+  "private": true,
+  "description": "OAYS store + admin panel. Static pages with a MongoDB API in /api (Vercel serverless functions).",
+  "scripts": {
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "mongodb": "^7.10.1"
+  }
+}
