@@ -1,4 +1,4 @@
-/* Local test server: serves the site and runs the /api functions the same way Vercel does.
+/* Local test server (named dev-server.js on purpose: Vercel would run a root "server.js" instead of serving the pages).
    Usage: npm install, put your settings in .env (see .env.example), then  npm run dev
    Not used on Vercel. */
 const http = require("http");

@@ -11,4 +11,4 @@ if not exist .env (
   echo.
 )
 start "" http://localhost:8080
-node server.js
+node dev-server.js

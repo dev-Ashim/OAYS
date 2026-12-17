@@ -12,7 +12,7 @@ api/reviews.js     POST write a review
 api/enquiries.js   POST Contact Us form
 api/admin.js       admin panel: login, orders, stock, prices, settings, backup  (password protected)
 api/_lib/          shared server code (not a public endpoint)
-server.js          local test server only (Vercel doesn't use it)
+dev-server.js      local test server only (Vercel doesn't use it)
 ```
 
 Product details, starting stock/prices and coupons are in `js/data.js`. The server reads the same

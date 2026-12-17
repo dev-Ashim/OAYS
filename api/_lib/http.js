@@ -1,5 +1,5 @@
 /* Small request/response helpers that work both on Vercel and in the local
-   dev server (server.js). Files in api/_lib are not exposed as endpoints. */
+   dev server (dev-server.js). Files in api/_lib are not exposed as endpoints. */
 
 class HttpError extends Error {
   constructor(status, message) {
